@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>嘉義市文化地圖 x 氣象即時通</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+
+    <style>
+        body { margin: 0; padding: 0; font-family: "Microsoft JhengHei", "Heiti TC", sans-serif; }
+        #map { width: 100%; height: 100vh; }
+        
+        /* --- 1. 右上角：大型氣象儀表板 --- */
+        #weather-card {
+            position: absolute; top: 20px; right: 20px;
+            z-index: 1000; /* 確保浮在地圖上層 */
+            background: rgba(255, 255, 255, 0.95);
+            padding: 15px 25px;
+            border-radius: 16px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+            text-align: center;
+            min-width: 140px;
+            border: 1px solid #e0e0e0;
+            transition: all 0.3s ease;
+        }
+        #weather-icon { font-size: 3.5em; line-height: 1.1; margin-bottom: 5px; display: block; }
+        #weather-temp { font-size: 2.5em; font-weight: 800; color: #2c3e50; line-height: 1; }
+        #weather-desc { font-size: 0.9em; color: #7f8c8d; margin-top: 5px; font-weight: bold; }
+        #gps-status { font-size: 0.8em; color: #27ae60; margin-top: 8px; display: block; }
+        
+        /* --- 2. 底部：氣象署推廣資訊橫幅 --- */
+        #cwa-banner {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            z-index: 1000;
+            background: linear-gradient(90deg, #003366 0%, #005f85 100%); /* 氣象署風格藍色 */
+            color: white;
+            padding: 12px 25px;
+            border-radius: 50px;
+            box-shadow: 0 4px 15px rgba(0,51,102,0.4);
+            display: flex; align-items: center; gap: 15px;
+            width: 85%; max-width: 500px;
+            font-size: 0.95em;
+        }
+        #cwa-logo { font-size: 1.5em; } /* 這裡用 Emoji 代替 logo，也可換圖片 */
+        .cwa-text { flex-grow: 1; }
+        .cwa-link { 
+            color: #fff; background: rgba(255,255,255,0.2); 
+            padding: 5px 12px; border-radius: 20px; 
+            text-decoration: none; font-size: 0.85em; white-space: nowrap;
+        }
+        .cwa-link:hover { background: rgba(255,255,255,0.4); }
+
+        /* Popup 樣式優化 */
+        .nav-btn {
+            display: block; width: 100%; padding: 10px 0; margin-top: 10px;
+            background-color: #0078A8; color: white; border: none; border-radius: 6px;
+            cursor: pointer; font-size: 1em; text-align: center; text-decoration: none; font-weight: bold;
+        }
+        .popup-title { font-size: 1.2em; font-weight: bold; color: #333; margin-bottom: 5px; }
+        .tag-nearest { background: #e74c3c; color: white; padding: 2px 8px; border-radius: 10px; font-size: 0.7em; vertical-align: middle; }
+    </style>
+</head>
+<body>
+
+    <div id="weather-card">
+        <span id="weather-icon">📡</span>
+        <div id="weather-temp">--°</div>
+        <div id="weather-desc">定位中...</div>
+        <small id="gps-status">等待 GPS 訊號</small>
+    </div>
+
+    <div id="cwa-banner">
+        <div id="cwa-logo">🌤️</div> <div class="cwa-text">
+            <strong>交通部中央氣象署</strong><br>
+            <small>掌握最新氣象與地震資訊</small>
+        </div>
+        <a href="https://www.cwa.gov.tw" target="_blank" class="cwa-link">前往官網 &rarr;</a>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/@turf/turf/turf.min.js"></script>
+    <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+
+    <script>
+        let map;
+        let userLocation = null;
+        let routingControl = null;
+        
+        // 11筆機構資料
+        const facilitiesGeoJSON = {
+            "type": "FeatureCollection",
+            "features": [
+                { "type": "Feature", "properties": { "name": "嘉義文學館", "address": "嘉義市忠孝路275號", "info": "09:00～17:00 (週一休)" }, "geometry": { "type": "Point", "coordinates": [120.4568235, 23.48073029] } },
+                { "type": "Feature", "properties": { "name": "文化局圖書館", "address": "嘉義市東區忠孝路275號", "info": "週一休館" }, "geometry": { "type": "Point", "coordinates": [120.4532998, 23.48775736] } },
+                { "type": "Feature", "properties": { "name": "黃賓圖書館", "address": "嘉義市延平街328號", "info": "待補" }, "geometry": { "type": "Point", "coordinates": [120.4491227, 23.4770433] } },
+                { "type": "Feature", "properties": { "name": "世賢圖書館", "address": "嘉義市世賢路一段685號", "info": "待補" }, "geometry": { "type": "Point", "coordinates": [120.4304277, 23.49032138] } },
+                { "type": "Feature", "properties": { "name": "嘉義市立博物館", "address": "嘉義市忠孝路275-1號", "info": "09:00 ~ 17:00 (週一休)" }, "geometry": { "type": "Point", "coordinates": [120.4521773, 23.48737493] } },
+                { "type": "Feature", "properties": { "name": "嘉義市立美術館", "address": "嘉義市西區廣寧街101號", "info": "待補" }, "geometry": { "type": "Point", "coordinates": [120.4422778, 23.47721587] } },
+                { "type": "Feature", "properties": { "name": "嘉義市實驗木場", "address": "嘉義市東區維新路134巷24號", "info": "待補" }, "geometry": { "type": "Point", "coordinates": [120.4592139, 23.48512728] } },
+                { "type": "Feature", "properties": { "name": "祥太文化館", "address": "嘉義市大雅路二段285巷30號", "info": "週日09:30-16:30開放 (週六休)" }, "geometry": { "type": "Point", "coordinates": [120.4774186, 23.47714972] } },
+                { "type": "Feature", "properties": { "name": "愛木村", "address": "嘉義市東區文化路909-3號", "info": "09:00－17:30（週二休館）" }, "geometry": { "type": "Point", "coordinates": [120.4482261, 23.50468293] } },
+                { "type": "Feature", "properties": { "name": "嘉義市史蹟資料館", "address": "嘉義市東區公園街42號", "info": "10:00~18:00" }, "geometry": { "type": "Point", "coordinates": [120.4683127, 23.48117084] } },
+                { "type": "Feature", "properties": { "name": "許世賢博士紀念館", "address": "嘉義市西區世賢路一段685號3樓", "info": "09:00－17:00（週一休館）" }, "geometry": { "type": "Point", "coordinates": [120.4297215, 23.49000236] } }
+            ]
+        };
+
+        const blueIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-blue.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34], shadowSize: [41, 41]
+        });
+
+        const redIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [35, 55], iconAnchor: [17, 55], popupAnchor: [1, -50], shadowSize: [55, 55] // 再放大一點
+        });
+
+        // WMO 天氣代碼轉換為 Emoji 函數
+        function getWeatherEmoji(code) {
+            if (code === 0) return "☀️"; // 晴天
+            if (code >= 1 && code <= 3) return "⛅"; // 多雲
+            if (code >= 45 && code <= 48) return "🌫️"; // 霧
+            if (code >= 51 && code <= 67) return "🌧️"; // 雨
+            if (code >= 80 && code <= 82) return "🌦️"; // 陣雨
+            if (code >= 95) return "⛈️"; // 雷雨
+            return "🌡️"; // 未知
+        }
+        
+        // WMO 代碼轉文字描述
+        function getWeatherDesc(code) {
+            if (code === 0) return "晴朗";
+            if (code >= 1 && code <= 3) return "多雲";
+            if (code >= 51) return "有雨";
+            return "陰天";
+        }
+
+        function initMap() {
+            map = L.map('map', {zoomControl: false}).setView([23.4800, 120.4500], 14); // 隱藏預設縮放鈕，畫面更乾淨
+            L.control.zoom({ position: 'bottomright' }).addTo(map); // 改放到右下角
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap'
+            }).addTo(map);
+
+            if ('geolocation' in navigator) {
+                navigator.geolocation.getCurrentPosition(onLocationFound, onLocationError);
+            } else {
+                drawAllFacilities(null);
+            }
+        }
+
+        function onLocationFound(position) {
+            const lat = position.coords.latitude;
+            const lng = position.coords.longitude;
+            userLocation = L.latLng(lat, lng);
+
+            // 更新儀表板狀態
+            document.getElementById('gps-status').innerHTML = "📍 GPS定位完成";
+            
+            // 標示使用者
+            L.circleMarker(userLocation, {
+                radius: 10, fillColor: "#2ecc71", color: "#fff", weight: 3, fillOpacity: 0.9
+            }).addTo(map).bindPopup("您的位置");
+
+            // 取得天氣 (Open-Meteo)
+            fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current_weather=true`)
+                .then(r => r.json())
+                .then(d => {
+                    const temp = Math.round(d.current_weather.temperature);
+                    const code = d.current_weather.weathercode;
+                    
+                    // 更新大圖示儀表板
+                    document.getElementById('weather-temp').innerHTML = `${temp}°`;
+                    document.getElementById('weather-icon').innerHTML = getWeatherEmoji(code);
+                    document.getElementById('weather-desc').innerHTML = getWeatherDesc(code);
+                });
+
+            drawAllFacilities([lng, lat]);
+        }
+
+        function drawAllFacilities(userCoords) {
+            let nearestCoords = null;
+
+            if (userCoords) {
+                const userPoint = turf.point(userCoords);
+                const nearest = turf.nearestPoint(userPoint, facilitiesGeoJSON);
+                nearestCoords = nearest.geometry.coordinates;
+            }
+
+            L.geoJSON(facilitiesGeoJSON, {
+                pointToLayer: function (feature, latlng) {
+                    let isNearest = false;
+                    if (nearestCoords) {
+                        isNearest = (feature.geometry.coordinates[0] === nearestCoords[0] && 
+                                     feature.geometry.coordinates[1] === nearestCoords[1]);
+                    }
+                    
+                    const iconToUse = isNearest ? redIcon : blueIcon;
+                    const marker = L.marker(latlng, {icon: iconToUse});
+
+                    const btnHtml = `<button class="nav-btn" onclick="startNav(${latlng.lat}, ${latlng.lng})">📍 導航到這裡</button>`;
+                    const titleHtml = isNearest ? 
+                        `<div class="popup-title" style="color:#e74c3c;">${feature.properties.name} <span class="tag-nearest">最近</span></div>` : 
+                        `<div class="popup-title">${feature.properties.name}</div>`;
+
+                    marker.bindPopup(`
+                        ${titleHtml}
+                        <div style="font-size:0.9em; margin-bottom:5px;">🏠 ${feature.properties.address}</div>
+                        <div style="font-size:0.9em; color:#666;">ℹ️ ${feature.properties.info}</div>
+                        ${btnHtml}
+                    `);
+                    
+                    if (isNearest) {
+                        setTimeout(() => marker.openPopup(), 1000);
+                        const nearestLatLng = L.latLng(nearestCoords[1], nearestCoords[0]);
+                        const bounds = L.latLngBounds([userLocation, nearestLatLng]);
+                        map.fitBounds(bounds, {padding: [80, 80]});
+                    }
+                    return marker;
+                }
+            }).addTo(map);
+        }
+
+        window.startNav = function(destLat, destLng) {
+            if (!userLocation) {
+                alert("尚未取得您的位置，無法導航");
+                return;
+            }
+            if (routingControl) map.removeControl(routingControl);
+
+            routingControl = L.Routing.control({
+                waypoints: [ userLocation, L.latLng(destLat, destLng) ],
+                routeWhileDragging: false,
+                show: true,
+                lineOptions: { styles: [{color: '#0078A8', opacity: 0.8, weight: 6}] },
+                createMarker: function() { return null; },
+                addWaypoints: false // 禁止使用者在地圖上亂點增加路徑點
+            }).addTo(map);
+
+            map.closePopup();
+        };
+
+        function onLocationError(e) {
+            document.getElementById('weather-desc').innerHTML = "定位失敗";
+            drawAllFacilities(null);
+        }
+
+        initMap();
+    </script>
+</body>
+</html>
